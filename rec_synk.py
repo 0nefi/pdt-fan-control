@@ -1,11 +1,9 @@
-"""Synchronises the video and the CSV log using the recording clock shown in the video.
+# ------------------------------------------------------------
+# Synchronises the video and the CSV log with the recording clock in the video
+# The clock is read once per frame and stored in <video>_rec.csv.
+# Run: python rec_synk.py
+# ------------------------------------------------------------
 
-The clock in each video frame is read once and stored in <video>_rec.csv, and the
-offset between video and log is found automatically. Data can then be extracted
-around chosen points in the video.
-
-Run:  python rec_synk.py
-"""
 
 import os
 import re
@@ -38,8 +36,11 @@ FARGER = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e3
 NAN = float("nan")
 
 
+# ------------------------------------------------------------
+# File handling
+# ------------------------------------------------------------
+# Paths relative to the script folder
 def relativ(sti):
-    """Lagre stier relativt til skriptmappen når det går, så mappen kan flyttes."""
     if not sti:
         return ""
     try:
@@ -55,8 +56,8 @@ def absolutt(sti):
     return sti if os.path.isabs(sti) else os.path.normpath(os.path.join(HER, sti))
 
 
+# Finds the video belonging to a log file
 def finn_video_for(datasti):
-    """Data_X.xlsx → Video_X.avi (eller annen videoendelse) i samme mappe."""
     mappe, fil = os.path.split(datasti)
     stamme = os.path.splitext(fil)[0]
     hale = stamme.split("_", 1)[1].lower() if "_" in stamme else None
@@ -72,8 +73,8 @@ def finn_video_for(datasti):
     return beste
 
 
+# Reads the log (xlsx/csv) sorted by time
 def les_data(sti):
-    """Leser loggfil (xlsx/csv). Returnerer (df, tid i sekunder) sortert på tid."""
     if sti.lower().endswith(".csv"):
         df = pd.read_csv(sti, sep=None, engine="python", dtype=str)
         for c in df.columns:
@@ -134,8 +135,11 @@ _KLOKKE_N = np.stack([_n(m) for m in _KLOKKE])
 _RADMAL_N = np.stack([_n(m) for m in _RADMAL])
 
 
+# ------------------------------------------------------------
+# Reading the recording clock in the video
+# ------------------------------------------------------------
+# Recording clock in the frame (seconds), or None
 def les_klokke(bgr):
-    """REC-klokka (sekunder siden videostart) i bildet, eller None."""
     if bgr is None or bgr.shape[0] < KL_Y1 or bgr.shape[1] < KL_X[-1] + KL_W:
         return None
     g = cv2.cvtColor(bgr[KL_Y0:KL_Y1, KL_X[0]:KL_X[-1] + KL_W], cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -153,8 +157,8 @@ def les_klokke(bgr):
     return mm * 60 + ss if ss < 60 else None
 
 
+# Row counter in the overlay, or None
 def les_rader(bgr):
-    """Antall CSV-rader i overlegget, eller None (PAUSE/IDLE)."""
     if bgr is None or bgr.shape[0] < RAD_Y1:
         return None
     g = cv2.cvtColor(bgr[RAD_Y0:RAD_Y1, RAD_X0:RAD_X0 + RAD_DX * 7 + RAD_W], cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -175,8 +179,8 @@ def rec_sti(videofil):
     return os.path.splitext(videofil)[0] + "_rec.csv" if videofil else ""
 
 
+# Video start time from the file name
 def videostart_fra_filnavn(videofil):
-    """tc001_video_20261112_123846.avi → datetime (lokal tid) eller None."""
     m = re.search(r"(20\d{6})_(\d{6})", os.path.basename(videofil or ""))
     if not m:
         return None
@@ -186,8 +190,8 @@ def videostart_fra_filnavn(videofil):
         return None
 
 
+# Offset between video and log from the file names
 def forskyvning_fra_filnavn(videofil, df):
-    """REC − tid_s ut fra videofilens starttid (filnavn) og timestamp_ms for tid_s = 0. Ca. ±1 s."""
     start = videostart_fra_filnavn(videofil)
     if start is None or "timestamp_ms" not in df.columns or "tid_s" not in df.columns:
         return NAN
@@ -201,8 +205,8 @@ def forskyvning_fra_filnavn(videofil, df):
     return (null - start).total_seconds()
 
 
+# Reads the clock in every frame and saves it
 def lag_rec_synk(videofil, df, t_data, fremdrift=None, avbryt=None, radsteg=5):
-    """Leser REC-klokka i hvert bilde og radtelleren i hvert radsteg-te bilde."""
     cap = cv2.VideoCapture(videofil)
     if not cap.isOpened():
         raise IOError(f"Kunne ikke åpne {videofil}")
@@ -282,8 +286,8 @@ def lag_rec_synk(videofil, df, t_data, fremdrift=None, avbryt=None, radsteg=5):
                 fps_min=min(takt) if takt else NAN, fps_maks=max(takt) if takt else NAN)
 
 
+# Loads a saved clock reading
 def les_rec_synk(videofil):
-    """(bilder, rec_s, info-dict) fra <video>_rec.csv, eller None."""
     sti = rec_sti(videofil)
     if not sti or not os.path.exists(sti):
         return None
@@ -303,8 +307,10 @@ def les_rec_synk(videofil):
     return b[hold], s[hold], info
 
 
+# ------------------------------------------------------------
+# One print: log, video and offset
+# ------------------------------------------------------------
 class Forsok:
-    """Ett forsøk: datafil + video + forskyvning (REC − tid_s) + tre punkter (tid_s)."""
 
     def __init__(self, navn, datafil, videofil="", punkter=None, kommentar="", forskyvning=NAN):
         self.navn = navn
@@ -324,7 +330,6 @@ class Forsok:
         return self._data
 
     def synk(self):
-        """(bilder, rec_s, info) fra REC-klokka, eller None hvis den ikke er lest ennå."""
         if self._synk is False:
             self._synk = les_rec_synk(self.videofil)
             if self._synk is not None and not satt(self.forskyvning):
@@ -337,8 +342,8 @@ class Forsok:
         self._synk = False
         self._kart_for = None
 
+    # Video frame <-> log time
     def kart(self):
-        """(bilder, tid_s) for sekundskiftene i REC-klokka, gitt forskyvningen."""
         s = self.synk()
         if s is None or not satt(self.forskyvning):
             return None
@@ -384,6 +389,9 @@ class Forsok:
         return (video.n - 1) / (b - a) if b > a else video.fps
 
 
+# ------------------------------------------------------------
+# Saving, extraction and export
+# ------------------------------------------------------------
 def les_liste(fil=LISTEFIL):
     if not os.path.exists(fil):
         gammel = os.path.join(HER, "forsok.csv")
@@ -415,7 +423,6 @@ def lagre_liste(liste, fil=LISTEFIL):
 
 
 def fmt_rec(s):
-    """REC-tid som i videoen: mm:ss.s (minutter kan gå over 59)."""
     if not satt(s):
         return "–"
     m, sek = divmod(max(s, 0.0), 60)
@@ -426,8 +433,8 @@ def etikett(punktnavn, a, b):
     return f"{punktnavn}  {fmt_intervall(a, b)}"
 
 
+# Data around the chosen points
 def trekk_ut(forsok, punkter_def, kolonner):
-    """punkter_def: [(punktnr, navn, [(a_min, b_min), ...]), ...] – intervaller etter punktet."""
     rader, stat, hoppet = [], [], []
     rekkefolge = []
     for nr, navn, ivs in punkter_def:
@@ -488,6 +495,7 @@ def arknavn(tekst, brukt):
     return navn
 
 
+# Writes the extracted data to Excel
 def eksporter_excel(sti, forsok, punkter_def, punkttekster, kolonner, data, stat, rep):
     oppsett = []
     for f in forsok:
@@ -516,6 +524,7 @@ def eksporter_excel(sti, forsok, punkter_def, punkttekster, kolonner, data, stat
                 data[data["uttrekk"] == et].to_excel(w, sheet_name=arknavn(et, brukt), index=False)
 
 
+# Plots the prints against each other
 def tegn_sammenligning(fig, data, punkter_def, kolonner, navn):
     fig.clear()
     paneler = [(navn_p, a, b) for _, navn_p, ivs in punkter_def for a, b in ivs]
@@ -545,6 +554,9 @@ def tegn_sammenligning(fig, data, punkter_def, kolonner, navn):
     akser[0][0].legend(fontsize=8, loc="best")
 
 
+# ------------------------------------------------------------
+# User interface
+# ------------------------------------------------------------
 def start():
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -704,7 +716,6 @@ def start():
         return punkt_navn[i].get().strip() or f"Punkt {i + 1}"
 
     def punkter_def(stille=False):
-        """[(nr, navn, [(a,b),...])] for punkter med gyldig intervall."""
         ut = []
         for i in range(ANTALL_PUNKTER):
             tekst = punkt_iv[i].get().strip()
@@ -786,6 +797,9 @@ def start():
         lagre()
         vis_liste()
 
+    # ------------------------------------------------------------
+    # Choose print
+    # ------------------------------------------------------------
     def velg_aktiv(_e=None):
         fokus = tre.focus() or (tre.selection()[0] if tre.selection() else None)
         if fokus is None:
@@ -839,6 +853,9 @@ def start():
     def kolonner():
         return [kol_liste.get(i) for i in kol_liste.curselection()]
 
+    # ------------------------------------------------------------
+    # Plot and video
+    # ------------------------------------------------------------
     def tegn_graf():
         f = S["aktiv"]
         fig.clear()
@@ -1013,6 +1030,9 @@ def start():
         except Exception:
             pass
 
+    # ------------------------------------------------------------
+    # Comparison and export
+    # ------------------------------------------------------------
     def forbered():
         pd_ = punkter_def()
         if pd_ is None:
@@ -1092,7 +1112,6 @@ def start():
                                        f"per punkt/intervall.", parent=rot)
 
     def side_om_side():
-        """Innebygd visning: alle forsøk side om side, synkronisert på valgt punkt (P1–P3)."""
         forsok = [f for f in (valgte() if len(tre.selection()) > 1 else S["liste"])
                   if f.videofil and os.path.exists(f.videofil)]
         if len(forsok) < 2:
@@ -1370,6 +1389,9 @@ def start():
             return
         vindu.after(200, lambda: bytt_punkt(start_nr))
 
+    # ------------------------------------------------------------
+    # Synchronisation
+    # ------------------------------------------------------------
     def les_rec_gui():
         kandidater = [f for f in (valgte() if len(tre.selection()) > 1 else S["liste"])
                       if f.videofil and os.path.exists(f.videofil)]

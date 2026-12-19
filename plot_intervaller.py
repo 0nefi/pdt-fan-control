@@ -1,7 +1,8 @@
-"""Plots logged data from an Excel file for chosen time intervals, with statistics.
+# ------------------------------------------------------------
+# Time axis helpers and a simple tool for plotting log data in intervals
+# Used by rec_synk.py and gcode_lag.py.
+# ------------------------------------------------------------
 
-Run:  python plot_intervaller.py [file.xlsx]
-"""
 
 import os
 import re
@@ -18,6 +19,9 @@ STANDARD_FIL = "Data_VEGAUTENVIFTE.xlsx"
 TIDSENHETER = ["auto", "sekunder", "minutter", "timer", "millisekunder", "klokkeslett/dato"]
 
 
+# ------------------------------------------------------------
+# Reading data
+# ------------------------------------------------------------
 def les_excel(sti, ark=0):
     df = pd.read_excel(sti, sheet_name=ark)
     df = df.dropna(axis=1, how="all").dropna(axis=0, how="all")
@@ -52,8 +56,11 @@ def gjett_enhet(navn):
     return "sekunder"
 
 
+# ------------------------------------------------------------
+# Time conversion
+# ------------------------------------------------------------
+# Time column -> minutes
 def tid_i_minutter(serie, enhet="auto"):
-    """Gjør tidskolonnen om til minutter (float)."""
     s = serie
     if enhet == "auto":
         if pd.api.types.is_datetime64_any_dtype(s) or pd.api.types.is_timedelta64_dtype(s) \
@@ -81,14 +88,13 @@ def tid_i_minutter(serie, enhet="auto"):
 
 
 def tidsinfo(tid_min, enhet):
-    """Det tolk_tid trenger for å velge riktig tolkning av f.eks. 15:28."""
     t = pd.Series(tid_min).dropna()
     return dict(klokke=(enhet == "klokkeslett/dato"),
                 t0=float(t.min()) if len(t) else 0.0, t1=float(t.max()) if len(t) else 0.0)
 
 
+# Minutes -> m:ss.cc
 def fmt_tid(m, des=2):
-    """Minutter → 'm:ss.cc' (eller 'h:mm:ss.cc' over 60 min). 15.4707 → '15:28.24'."""
     if m is None or (isinstance(m, float) and np.isnan(m)):
         return "–"
     fortegn = "-" if m < 0 else ""
@@ -107,8 +113,8 @@ def _tall(x):
     return float(x.replace(",", "."))
 
 
+# Text -> minutes on the time axis of the data
 def tolk_tid(tekst, info=None, margin=1.0):
-    """Tekst → minutter på dataenes tidsakse."""
     t = tekst.strip().replace(" ", "")
     if not t:
         raise ValueError("Tom tid")
@@ -141,7 +147,6 @@ def tolk_tid(tekst, info=None, margin=1.0):
 
 
 def _velg(kandidater, info, margin):
-    """Første tolkning som ligger innenfor dataene, ellers den første."""
     if info and len(kandidater) > 1:
         for k in kandidater:
             if info["t0"] - margin <= k <= info["t1"] + margin:
@@ -149,8 +154,8 @@ def _velg(kandidater, info, margin):
     return kandidater[0]
 
 
+# '15:28-16:02; 20-25' -> list of intervals in minutes
 def tolk_intervaller(tekst, info=None):
-    """'15:28.24-16:02; 20-25' → [(15.4707, 16.0333), (20.0, 25.0)]  (minutter)"""
     ut = []
     for bit in re.split(r"[;\n]+|\s*,\s+(?=\d)", tekst.strip()):
         bit = bit.strip()
@@ -166,8 +171,11 @@ def tolk_intervaller(tekst, info=None):
     return ut
 
 
+# ------------------------------------------------------------
+# Plotting
+# ------------------------------------------------------------
+# Ticks on whole seconds or minutes
 class TidLocator(mticker.Locator):
-    """Hakemerker på runde sekunder/minutter for en akse i minutter."""
     STEG = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200]
 
     def __init__(self, n=7):
@@ -198,6 +206,7 @@ def fmt_intervall(a, b):
     return f"{fmt_tid(a)}–{fmt_tid(b)}"
 
 
+# Plots the chosen columns and returns statistics
 def tegn(fig, df, tid_min, kolonner, intervaller, modus="side", delt_y=True, vis_snitt=True):
     fig.clear()
     if not kolonner or not intervaller:
@@ -264,6 +273,9 @@ def _fmt(x):
     return f"{x:g}".replace(".", ",")
 
 
+# ------------------------------------------------------------
+# User interface
+# ------------------------------------------------------------
 def start_gui(startfil=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox

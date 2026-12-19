@@ -1,12 +1,10 @@
-"""IR camera logger with closed-loop control of the part-cooling fan.
+# ------------------------------------------------------------
+# IR camera logger with closed-loop control of the part-cooling fan
+# Reads the TOPDON TC001 Plus, measures the PDT as the hottest valid pixel
+# in a box below the nozzle and sets the fan PWM with a PI controller.
+# Run: python ir_logger.py --device 2 --port COM4 --setpoint 140
+# ------------------------------------------------------------
 
-Reads the TOPDON TC001 Plus over OpenCV, estimates the pre-deposition layer
-temperature (PDT) as the hottest valid pixel in a 13 x 13 px box below the
-nozzle, and sets the fan PWM with a PI controller (anti-windup and HOLD)
-through an Arduino. Every processed frame is written to a CSV log and a video.
-
-Run:  python ir_logger.py --device 2 --port COM4 --setpoint 140
-"""
 import csv
 import datetime
 import argparse
@@ -20,7 +18,7 @@ os.environ["OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS"] = "0"
 import cv2
 import numpy as np
 
-# --- Calibration ---
+# --- Calibration and display settings ---
 CALIB_OFFSET = 0
 CALIB_SCALE = 1
 STANDARD_EMISSIVITY = 0.95
@@ -33,7 +31,7 @@ INITIAL_CENTER_POINT = (93, 103)
 PLOT_MIN_TEMP = 30
 PLOT_MAX_TEMP = 300
 
-# --- Filtrering av maalepunktene P0..Pn (for styring) ---
+# --- Filtering of the measuring points ---
 POINT_MIN_TEMP = None
 POINT_MAX_TEMP = None
 POINT_MAX_DEV = None
@@ -70,24 +68,29 @@ SAMPLE_COLORS = [
 center_history = deque(maxlen=20000)
 
 
+# --- Measuring box below the nozzle ---
 BOX_BELOW = 5
 BOX_HALF_W = 5
 BOX_HALF_H = 6
 BOX_MIN_DIST = 5
 BOX_W_MAX = 40
 BOX_DOWN_MAX = 20
+# --- Logging ---
 LOG_MIN_TEMP = 135
 BOX_ZOOM_MARGIN = 20
 BOX_TOP = 3
 
 
+# ------------------------------------------------------------
+# Helper functions
+# ------------------------------------------------------------
+# Emissivity correction (Stefan-Boltzmann, in kelvin)
 def emissivity_correct(t_c, eps):
-    """Emissivitetskorreksjon (Stefan-Boltzmann, regnet i Kelvin):  T_obj = T_maalt / eps^(1/4)."""
     return (t_c + 273.15) / (eps ** 0.25) - 273.15
 
 
+# Measuring points on an arc below the nozzle
 def make_arc(cx, cy, radius, n=13):
-    """Bue under senteret i fast avstand 'radius' fra (cx, cy): fra hoeyre via rett ned til venstre."""
     pts = []
     for i in range(n):
         a = np.radians(15 + 150 * i / (n - 1))
@@ -97,8 +100,8 @@ def make_arc(cx, cy, radius, n=13):
     return pts
 
 
+# Measuring points on a line along the layer
 def make_layer_line(cx, cy, half_width=14, gap=3):
-    """Maalepunkter langs laget: vannrett linje paa rad cy, fra cx-half_width til cx+half_width,"""
     return [(x, int(cy)) for x in range(int(cx) - half_width, int(cx) + half_width + 1) if abs(x - int(cx)) > gap]
 
 
@@ -124,11 +127,12 @@ def summarize_pixel_points(pixel_points, max_items=8):
     return ", ".join(items)
 
 
-# --- PDT-sporing (Pre-Deposition layer Temperature) ---
+# --- PDT tracking (pre-deposition layer temperature) ---
 PDT_N_POINTS = 42
 PDT_HOLD_TIME = 1.0
 
 
+# Finds the PDT point in the direction of travel
 class PDTTracker:
     def __init__(self, radius=3, y_offset=0, blue_lim=30, block_angle=270.0,
                  min_move=1.0, max_move=None, avg=0, min_temp=None, dir_frames=3):
@@ -160,7 +164,6 @@ class PDTTracker:
         return float(np.mean(patch)), xi, yi
 
     def update(self, temps, hot=None):
-        """hot: dyseposisjon (x, y) fra NozzleTracker (subpiksel, soekevindu). None = varmeste piksel i bildet."""
         height, width = temps.shape[:2]
         if hot is None:
             hot_y, hot_x = np.unravel_index(np.argmax(temps), temps.shape[:2])
@@ -209,9 +212,9 @@ class PDTTracker:
         return res
 
 
-# --- Automatisk sentrering paa dysespissen ---
+# --- Automatic tracking of the nozzle tip ---
+# Follows the nozzle tip from frame to frame
 class NozzleTracker:
-    """Foelger dysespissen (varmeste omraade) fra bilde til bilde."""
 
     def __init__(self, search_radius=15, min_temp=150.0, delta=5.0, alpha=0.7,
                  max_step=4.0, hysteresis=0.6, lost_frames_full_search=25, fixed_window=False,
@@ -239,8 +242,8 @@ class NozzleTracker:
         self.hot_temp = np.nan
         self.window_center = None
 
+    # Centroid of the hottest pixels around the nozzle
     def locate(self, temps, around, radius, up=None):
-        """Tyngdepunkt av de varmeste pikslene i et vindu rundt 'around'. None hvis ikke funnet."""
         height, width = temps.shape[:2]
         if around is None:
             x0, y0, x1, y1 = 0, 0, width, height
@@ -262,8 +265,8 @@ class NozzleTracker:
         ys, xs = np.mgrid[y0:y1, x0:x1]
         return (float((weights * xs).sum() / total), float((weights * ys).sum() / total)), t_max
 
+    # Sets the current nozzle position as reference
     def start(self, temps, center, points):
-        """Forankrer: dysen naa = referanse for center og points."""
         if self.fixed_window:
             self.window_center = (float(center[0]), float(center[1]))
             found, t_max = self.locate(temps, self.window_center, self.search_radius, self.window_up)
@@ -286,8 +289,8 @@ class NozzleTracker:
               + (f", fast soekeomraade +-{self.search_radius} px rundt ({center[0]}, {center[1]})" if self.fixed_window else ""))
         return True
 
+    # New centre and points from the nozzle movement
     def update(self, temps):
-        """Returnerer (center, points) med ny forskyvning, eller None hvis ikke forankret."""
         if self.anchor_hot is None:
             return None
 
@@ -341,8 +344,10 @@ KEY_RIGHT = 2555904
 KEY_DOWN = 2621440
 
 
+# ------------------------------------------------------------
+# Fan control (PI controller, Arduino over serial)
+# ------------------------------------------------------------
 class FanController:
-    """PI-regulator som styrer en vifte via Arduino over seriell."""
 
     def __init__(self, port, baud=115200, setpoint=170.0, kp=5.0, ki=0.5, fan_min=0, send_interval=0.04):
         try:
@@ -370,8 +375,8 @@ class FanController:
         self.last_update = None
         self.last_send = 0.0
 
+    # PI step: new PWM (0-255) from the measured temperature
     def update(self, measured_temp):
-        """Beregner ny PWM fra maalt temperatur. Returnerer PWM (0-255)."""
         now = time.time()
         dt = 0.0 if self.last_update is None else min(now - self.last_update, 0.5)
         self.last_update = now
@@ -395,6 +400,7 @@ class FanController:
         self.pwm = pwm
         return pwm
 
+    # Sends F<pwm> to the Arduino
     def send(self, pwm=None):
         now = time.time()
         if now - self.last_send < self.send_interval:
@@ -403,8 +409,8 @@ class FanController:
         value = self.pwm if pwm is None else int(pwm)
         self.ser.write(f"F{value}\n".encode("ascii"))
 
+    # Prints messages from the Arduino
     def read_messages(self):
-        """Skriver ut det Arduinoen sender (READY, TIMEOUT, status)."""
         if self.ser.in_waiting:
             text = self.ser.read(self.ser.in_waiting).decode("ascii", errors="ignore")
             for line in text.splitlines():
@@ -419,8 +425,8 @@ class FanController:
             self.integral = float(np.clip(self.pwm, 0, 255))
         print(f"Viftestyring: {'AUTO' if self.auto else 'MANUELL'}")
 
+    # Arrow keys change setpoint or PWM
     def adjust(self, direction, fine=False):
-        """Opp/ned: store steg (5 C / 25 PWM). Venstre/hoeyre: smaa steg (1 C / 5 PWM)."""
         if self.auto:
             self.setpoint += (1.0 if fine else 5.0) * direction
             print(f"Settpunkt: {self.setpoint:.1f} C")
@@ -439,6 +445,9 @@ class FanController:
             print(f"Kunne ikke lukke seriellport ryddig: {exc}")
 
 
+# ------------------------------------------------------------
+# Camera logger
+# ------------------------------------------------------------
 class IRCameraLogger:
     def __init__(self, session_folder, device=0, backend=cv2.CAP_MSMF, scale=MAIN_SCALE, colormap=cv2.COLORMAP_INFERNO):
         self.session_folder = session_folder
@@ -528,8 +537,8 @@ class IRCameraLogger:
         self.csv_format = "no"
         self.write_xlsx = True
 
+    # Runs until Q/ESC or the window is closed
     def run(self):
-        """Kjorer kameraet i hovedtraaden til brukeren avslutter (Q/ESC/lukker vinduet)."""
         os.makedirs(self.session_folder, exist_ok=True)
         try:
             self._run()
@@ -539,7 +548,6 @@ class IRCameraLogger:
             self.shutdown()
 
     def set_tag(self, tag):
-        """Navn paa kameraet (f.eks. 'side' / 'front'): brukes i filnavn og vindustittel."""
         self.tag = (tag or "").strip()
         self.window_name = f"TC001 {self.tag}" if self.tag else "TC001"
 
@@ -552,6 +560,9 @@ class IRCameraLogger:
     def _new_stamp(self):
         return datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
+    # ------------------------------------------------------------
+    # Recording (CSV, raw frames, video)
+    # ------------------------------------------------------------
     def start_recording(self, stamp=None):
         if not self.recording:
             self.csv_stamp = stamp or self._new_stamp()
@@ -565,8 +576,8 @@ class IRCameraLogger:
             self.recording = True
             print(f"IR CSV recording started ({self._prefix()}_{self.csv_stamp}.csv i {self.session_folder}).")
 
+    # Saves the temperature image as 16-bit PNG
     def _save_raw_frame(self, raw_temps, ts):
-        """Lagrer temperaturbildet tapsfritt som 16-bit PNG + dyseposisjon i labels_auto.csv."""
         try:
             if self._raw_dir is None:
                 self._raw_dir = os.path.join(self.session_folder, f"raw{self._tag_part()}_{self.csv_stamp}")
@@ -608,8 +619,8 @@ class IRCameraLogger:
         else:
             print(f"Auto-senter AV: posisjonene blir staaende ved {self.center_position}.")
 
+    # Moves the measuring box (mouse click)
     def set_measure_position(self, x, y):
-        """Flytter maalepunktene (klikk i bildet). Med maalelinje: linjen sentreres paa (x, y)."""
         x, y = int(x), int(y)
         if self.box_offset is not None:
             self.set_box_pos(x, y)
@@ -633,14 +644,12 @@ class IRCameraLogger:
                 self._pending_click = (tx, ty)
 
     def layer_sides(self, samples):
-        """Snitt av brukte punkter til venstre og hoeyre for senteret (dysen)."""
         cx = self.center_position[0]
         left = [s["temp"] for s in samples if s.get("used", True) and s["in_bounds"] and s["x"] < cx and np.isfinite(s["temp"])]
         right = [s["temp"] for s in samples if s.get("used", True) and s["in_bounds"] and s["x"] > cx and np.isfinite(s["temp"])]
         return (float(np.mean(left)) if left else np.nan), (float(np.mean(right)) if right else np.nan)
 
     def set_box_pos(self, x, y):
-        """Fast boksposisjon; glidebryterne foelger med."""
         self.box_pos = (int(np.clip(x, 0, 191)), int(np.clip(y, 0, 255)))
         try:
             cv2.setTrackbarPos("Boks X", self.window_name, self.box_pos[0])
@@ -649,7 +658,6 @@ class IRCameraLogger:
             pass
 
     def reset_positions(self):
-        """Tilbake til INITIAL_CENTER_POINT og PIXEL_POINTS (forankres paa nytt hvis auto-senter er paa)."""
         if self.home_box_pos is not None:
             self.set_box_pos(*self.home_box_pos)
             print(f"Boks tilbakestilt til {self.home_box_pos}.")
@@ -698,6 +706,10 @@ class IRCameraLogger:
             self.fan.close()
             self.fan = None
 
+    # ------------------------------------------------------------
+    # Temperature measurement
+    # ------------------------------------------------------------
+    # Raw thermal data -> degrees Celsius
     def decode_temperatures(self, thermal):
         lo = thermal[..., 0].astype(np.int32)
         hi = thermal[..., 1].astype(np.int32)
@@ -724,8 +736,8 @@ class IRCameraLogger:
 
         return samples
 
+    # Marks which measuring points are valid for control
     def filter_samples(self, samples):
-        """Merker hvert maalepunkt med 'used' (brukes i styringen) og 'drop_reason'."""
         for s in samples:
             t = s["temp"]
             if not s["in_bounds"] or not np.isfinite(t):
@@ -762,15 +774,15 @@ class IRCameraLogger:
             return None
         return self.box_pos
 
+    # Pixels too close to or above the nozzle tip
     def excluded(self, x, y):
-        """True for piksler som ikke er med: naer dysespissen eller paa/over dens rad (av naar Min avstand = 0)."""
         if self.box_min_dist <= 0:
             return np.zeros(np.broadcast(x, y).shape, bool) if np.ndim(x) else False
         cx, cy = self.center_position
         return (y <= cy) | (np.hypot(x - cx, y - cy) < self.box_min_dist)
 
+    # Hottest valid pixel in the box (PDT)
     def measure_box(self, temps):
-        """Snitt av de box_top varmeste pikslene i boksen. Uten piksler naermere senteret (dysespissen) enn"""
         self.box_left_pts, self.box_right_pts = [], []
         self.box_left = self.box_right = self.box_cold = np.nan
         self.cross_temp = np.nan
@@ -809,8 +821,8 @@ class IRCameraLogger:
         self.box_cold = min(sides) if sides else np.nan
         return float(np.mean(top)), (int(vx[i]), int(vy[i]))
 
+    # Temperature used by the controller
     def compute_control_temp(self, samples, center_temp):
-        """Temperaturen regulatoren styrer etter: snitt, maks av maalepunktene, eller senterpunktet."""
         if self.control_source == "center":
             return center_temp
         if self.control_source == "kryss":
@@ -829,9 +841,11 @@ class IRCameraLogger:
             return np.nan
         return float(np.max(temps)) if self.control_source == "max" else float(np.mean(temps))
 
+    # ------------------------------------------------------------
+    # CSV and Excel output
+    # ------------------------------------------------------------
     @staticmethod
     def _to_number(cell):
-        """'12.345' -> 12.345, '' -> None, tekst beholdes."""
         if cell is None or cell == "":
             return None
         if isinstance(cell, (bool, np.bool_)):
@@ -858,13 +872,11 @@ class IRCameraLogger:
         return base[:1] + ["tid_s"] + base[1:]
 
     def _convert_row(self, raw, t0):
-        """Raa rad -> tallrad med tid_s."""
         vals = [self._to_number(c) for c in raw]
         tid_s = round((float(raw[0]) - t0) / 1000.0, 3)
         return vals[:1] + [tid_s] + vals[1:]
 
     def _build_table(self):
-        """Lager overskrifter og tallrader for Excel-filen."""
         t0 = float(self.csv_rows[0][0])
         return self._headers(len(self.csv_rows[0])), [self._convert_row(r, t0) for r in self.csv_rows]
 
@@ -875,8 +887,8 @@ class IRCameraLogger:
             return str(v).replace(".", ",")
         return str(v)
 
+    # Writes each row at once (safe if the program crashes)
     def _append_csv_row(self, raw):
-        """Skriver raden til disk med en gang (data er trygge selv om programmet krasjer)."""
         self.csv_rows.append(raw)
         try:
             if self._csv_handle is None:
@@ -894,8 +906,8 @@ class IRCameraLogger:
         except OSError as exc:
             print(f"Kunne ikke skrive CSV-rad: {exc}")
 
+    # Closes the CSV and makes the Excel file
     def _save_csv(self):
-        """Lukker CSV-filen (den er allerede skrevet fortloepende) og lager Excel-filen med graf."""
         if self._csv_handle is not None:
             self._csv_handle.close()
             self._csv_handle = None
@@ -908,8 +920,8 @@ class IRCameraLogger:
             self._save_xlsx(os.path.join(self.session_folder, f"{self._prefix()}_{stamp}.xlsx"), headers, rows)
         self.csv_rows.clear()
 
+    # Excel file with data and a temperature plot
     def _save_xlsx(self, fname, headers, rows):
-        """Excel-fil med data og en ferdig temperatur-tid-graf."""
         try:
             from openpyxl import Workbook
             from openpyxl.chart import Reference, ScatterChart, Series
@@ -955,6 +967,9 @@ class IRCameraLogger:
         except PermissionError:
             print(f"Kunne ikke lagre {fname} (er filen aapen i Excel?)")
 
+    # ------------------------------------------------------------
+    # Drawing and display
+    # ------------------------------------------------------------
     def _ensure_video_writer(self, frame_size):
         if not self.record_video:
             return False
@@ -1017,7 +1032,6 @@ class IRCameraLogger:
                 cv2.circle(image, (x, y), radius + 1, (0, 0, 255), 1)
 
     def draw_pdt(self, image, res, scale_x, scale_y):
-        """Graa = sirkelpunkter, blaa = ekskludert (BlueLim), groenn = PDT-punkt, roedt kryss = varmeste punkt."""
         to_px = lambda x, y: (int(round((x + 0.5) * scale_x)), int(round((y + 0.5) * scale_y)))
         for i, (angle, x, y) in enumerate(zip(res["angles"], res["px"], res["py"])):
             if i == res["idx"]:
@@ -1077,8 +1091,8 @@ class IRCameraLogger:
         cv2.rectangle(zoomed, (0, 0), (zoomed.shape[1] - 1, zoomed.shape[0] - 1), (0, 255, 255), 2)
         return zoomed, (x, y, w, h)
 
+    # Enlarged view of the box
     def draw_box_zoom(self, temps, width, max_height, margin=BOX_ZOOM_MARGIN):
-        """Forstoerret temperaturbilde av boksen + 'margin' piksler rundt."""
         title_h, bar_h, pad = 44, 66, 14
         if self.box_rect is None:
             return np.zeros((min(max_height, 200), width, 3), np.uint8)
@@ -1167,8 +1181,8 @@ class IRCameraLogger:
         cv2.putText(panel, legend, (bx, by + 52), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (200, 200, 200), 1)
         return panel
 
+    # Live plot of the control temperature
     def draw_temperature_plot(self, samples, width=560, height=420):
-        """Live-plott: lag foran (og boksens venstre/hoeyre side) over de siste plot_seconds sekundene."""
         plot = np.zeros((height, width, 3), dtype=np.uint8)
         x0, y0, x1, y1 = 70, height - 60, width - 24, 70
         cv2.rectangle(plot, (0, 0), (width - 1, height - 1), (35, 35, 35), 1)
@@ -1228,6 +1242,7 @@ class IRCameraLogger:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
         return plot
 
+    # Puts camera image, zoom and plot together
     def compose_canvas(self, full_view, zoom_view, plot_view):
         padding = 20
         label_space = 36
@@ -1259,6 +1274,10 @@ class IRCameraLogger:
         }
         return canvas
 
+    # ------------------------------------------------------------
+    # Live processing loop
+    # ------------------------------------------------------------
+    # Opens the camera and starts the loop
     def _run(self):
         cap = cv2.VideoCapture(self.device, self.backend)
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc("Y", "U", "Y", "2"))
@@ -1297,6 +1316,7 @@ class IRCameraLogger:
                 self.video_writer = None
             cv2.destroyAllWindows()
 
+    # Reads frames, measures, controls the fan and logs
     def _loop(self, cap):
         global CALIB_OFFSET
 
@@ -1305,6 +1325,7 @@ class IRCameraLogger:
         bad_frames = 0
         window_sized = False
         while not self.stop_flag:
+            # --- Read frame ---
             ret, frame = cap.read()
             buf = frame.ravel() if ret and frame is not None else None
             if buf is None or buf.size != 384 * 256 * 2:
@@ -1321,6 +1342,7 @@ class IRCameraLogger:
             reshaped = buf.reshape(384, 256, 2)
             visual_half, thermal_half = np.array_split(reshaped, 2)
 
+            # --- Convert raw frame -> temperatures ---
             raw_temps = self.decode_temperatures(thermal_half)
             raw_temps = np.rot90(raw_temps, 3)
             temps = emissivity_correct(raw_temps, self.emissivity)
@@ -1329,7 +1351,7 @@ class IRCameraLogger:
                 self.set_measure_position(*self._pending_click)
                 self._pending_click = None
 
-            # --- Automatisk sentrering paa dysen ---
+            # --- Follow the nozzle ---
             if self.auto_center:
                 if self._auto_center_pending:
                     if self.nozzle.start(temps, self.center_position, self.pixel_points):
@@ -1344,6 +1366,7 @@ class IRCameraLogger:
             cy = int(np.clip(cy, 0, height_t - 1))
             self.center_position = (cx, cy)
 
+            # --- Measuring points and box ---
             samples = self.sample_custom_pixels(temps)
             self.filter_samples(samples)
             self.layer_left, self.layer_right = self.layer_sides(samples)
@@ -1358,7 +1381,7 @@ class IRCameraLogger:
             center_temp = float(emissivity_correct(raw_temps[cy, cx], self.center_point_emissivity))
             self.latest_center_temp = center_temp
 
-            # --- PDT-sporing ---
+            # --- PDT tracking ---
             if self.pdt is not None:
                 self.pdt.radius = max(1, cv2.getTrackbarPos("PDT R", self.window_name))
                 self.pdt.y_offset = cv2.getTrackbarPos("PDT Y", self.window_name) - 20
@@ -1373,7 +1396,7 @@ class IRCameraLogger:
                     self.pdt_last_valid = self.pdt_result["temp"]
                     self.pdt_last_valid_time = time.time()
 
-            # --- Viftestyring ---
+            # --- Control temperature (with HOLD) and fan ---
             control_temp = self.compute_control_temp(samples, center_temp)
             self.latest_control_temp = control_temp
             now_s = time.time()
@@ -1401,6 +1424,7 @@ class IRCameraLogger:
                     print("Ingen gyldig styretemperatur, sender ikke til vifte.")
                     self._warned_no_temp = True
 
+            # --- CSV recording ---
             if self.recording:
                 now = round(time.time() * 1000)
                 if now - self.last_csv_time >= self.csv_interval_ms:
@@ -1471,6 +1495,7 @@ class IRCameraLogger:
                     self._save_raw_frame(raw_temps, round(time.time() * 1000))
                 self._raw_frame_counter += 1
 
+            # --- Display ---
             visual_bgr = cv2.cvtColor(visual_half, cv2.COLOR_YUV2BGR_YUYV)
             visual_gray = cv2.cvtColor(visual_bgr, cv2.COLOR_BGR2GRAY)
             full_frame = cv2.applyColorMap(visual_gray, self.colormap)
@@ -1554,6 +1579,7 @@ class IRCameraLogger:
             self.history.append((time.time(), self.cross_temp,
                                  float(self.log_min_temp) if self.log_min_temp > 0 else np.nan, np.nan,
                                  self.fan.setpoint if self.fan is not None else np.nan))
+            # --- Zoom and live plot ---
             panel_w = max(680, int(width * 0.75))
             zoom_view = self.draw_box_zoom(temps, panel_w, max_height=max(200, height - 260))
             plot_view = self.draw_temperature_plot(samples, width=panel_w, height=height - zoom_view.shape[0])
@@ -1567,6 +1593,7 @@ class IRCameraLogger:
                 window_sized = True
             cv2.imshow(self.window_name, combined)
 
+            # --- Keyboard ---
             key = cv2.waitKeyEx(1)
             if key == ord("c"):
                 print(f"Krysset maales naa til {self.cross_temp:.1f} C. Skriv inn referansetemperaturen:")
@@ -1610,6 +1637,9 @@ class IRCameraLogger:
                     self.video_writer.write(combined)
 
 
+# ------------------------------------------------------------
+# Command line and start-up
+# ------------------------------------------------------------
 def parse_args():
     parser = argparse.ArgumentParser(description="Frittstaaende IR-kamera logger (TC001)")
     parser.add_argument("--device", type=int, default=2, help="Kameraindeks (standard: 2)")
@@ -1778,7 +1808,6 @@ PRESETS = {
 
 
 def _explicit_dests(parser, argv):
-    """Hvilke valg som faktisk er skrevet paa kommandolinjen (ogsaa om verdien er lik standard)."""
     given = set()
     for action in parser._actions:
         for opt in action.option_strings:
@@ -1797,8 +1826,8 @@ def apply_preset(parser, args):
         args.tag = args.preset or ""
 
 
+# Shows each camera index to find the TC001
 def list_cameras(backend, max_index=8):
-    """Proever kameraindeks 0..max_index, viser et temperaturbilde fra hvert TC001 med indeksen paa."""
     found = []
     for index in range(max_index + 1):
         print(f"Sjekker indeks {index} ...", flush=True)

@@ -1,11 +1,10 @@
-"""Matches the video and the CSV log to the layers in the G-code.
+# ------------------------------------------------------------
+# Matches the video and the CSV log to the layers in the G-code
+# Video is linked to the log with the recording clock (rec_synk.py),
+# and the G-code time with anchor layers. Data per layer go to Excel.
+# Run: python gcode_lag.py
+# ------------------------------------------------------------
 
-The video is linked to the log with the recording clock (rec_synk.py), and the
-G-code time is linked to the log with manually set anchor layers. Data can then
-be extracted for the same layers in every print and exported to Excel.
-
-Run:  python gcode_lag.py
-"""
 
 import os
 import sys
@@ -36,8 +35,11 @@ STANDARD_KOLONNER = ["kryss_temp", "control_temp", "fan_pwm"]
 _GCODE = {}
 
 
+# ------------------------------------------------------------
+# Layer table from the G-code
+# ------------------------------------------------------------
+# Layer number, height and start/end time
 def gcode_lag(sti, fremdrift=None):
-    """Lagtabell (DataFrame: nr, z, hoyde, t_start, t_slutt) for en G-kodefil. Lagres som <fil>.lag.csv."""
     if not sti or not os.path.exists(sti):
         return None
     mt = os.path.getmtime(sti)
@@ -61,8 +63,8 @@ def gcode_lag(sti, fremdrift=None):
     return df
 
 
+# Text (layer number or height) -> layer number
 def tolk_lag(tekst, lagtab):
-    """«145» → lag 145, «29 mm»/«z29» → første lag med Z ≥ 29 mm. Returnerer lagnr eller None."""
     t = str(tekst).strip().lower().replace(",", ".")
     if not t or lagtab is None or not len(lagtab):
         return None
@@ -77,8 +79,10 @@ def tolk_lag(tekst, lagtab):
         return None
 
 
+# ------------------------------------------------------------
+# One print: video, log and G-code time
+# ------------------------------------------------------------
 class ForsokLag(rs.Forsok):
-    """Forsøk med video↔tid_s (REC-klokka) og G-kode-tid↔tid_s (ankre)."""
 
     def __init__(self, navn, datafil, videofil="", kommentar="", forskyvning=NAN, gcode="", ankre=None):
         super().__init__(navn, datafil, videofil, None, kommentar, forskyvning)
@@ -89,7 +93,6 @@ class ForsokLag(rs.Forsok):
         return gcode_lag(self.gcode)
 
     def _par(self):
-        """(beregnet tid, tid_s) for ankrene, sortert."""
         lt = self.lagtab()
         if lt is None or not self.ankre:
             return None
@@ -123,16 +126,16 @@ class ForsokLag(rs.Forsok):
             return e[-1] + (tid - t[-1]) * (e[-1] - e[-2]) / max(t[-1] - t[-2], 1e-9)
         return float(np.interp(tid, t, e))
 
+    # Log time when a layer starts
     def tid_for_lag(self, nr, andel=0.0):
-        """tid_s når lag nr starter (andel = hvor langt inn i laget, 0–1)."""
         lt = self.lagtab()
         if lt is None or not (1 <= nr <= len(lt)):
             return NAN
         r = lt.iloc[nr - 1]
         return self.tid_for_beregnet(r["t_start"] + andel * (r["t_slutt"] - r["t_start"]))
 
+    # Layer at a given log time
     def lag_ved_tid(self, tid):
-        """(lagnr, andel inn i laget) ved tid_s, eller (None, nan)."""
         lt = self.lagtab()
         te = self.beregnet_for_tid(tid)
         if lt is None or not satt(te):
@@ -156,6 +159,9 @@ class ForsokLag(rs.Forsok):
         return f"{len(e)} ankre – faktisk/beregnet tid: " + " / ".join(biter)
 
 
+# ------------------------------------------------------------
+# Saving and loading
+# ------------------------------------------------------------
 def ankre_til_tekst(ankre):
     return "|".join(f"{nr}@{t:.3f}" for nr, t in ankre)
 
@@ -196,8 +202,11 @@ def lagre_liste(liste, fil=LISTEFIL):
                  ).to_csv(fil, sep=";", index=False, encoding="utf-8-sig")
 
 
+# ------------------------------------------------------------
+# Data extraction and export
+# ------------------------------------------------------------
+# Data from the chosen layers in every print
 def trekk_ut(forsok, punkter, kolonner):
-    """punkter: [(nr, navn, lagtekst, antall_lag)]. Henter data fra start av laget og antall_lag lag."""
     rader, stat, hoppet = [], [], []
     for f in forsok:
         lt = f.lagtab()
@@ -248,6 +257,7 @@ def trekk_ut(forsok, punkter, kolonner):
     return data, stat, rep, hoppet
 
 
+# Writes the extracted data to Excel
 def eksporter_excel(sti, forsok, punkter, kolonner, data, stat, rep):
     oppsett = pd.DataFrame([dict(forsok=f.navn, datafil=f.datafil, videofil=f.videofil, gcode=f.gcode,
                                  rec_minus_tid_s=f.forskyvning if satt(f.forskyvning) else None,
@@ -271,6 +281,7 @@ def eksporter_excel(sti, forsok, punkter, kolonner, data, stat, rep):
                 data[data["punkt"] == p].to_excel(w, sheet_name=rs.arknavn(p, brukt), index=False)
 
 
+# Plots the prints against each other
 def tegn_sammenligning(fig, data, punkter, kolonner, navn, xakse="tid"):
     fig.clear()
     pn = [n for _, n, _, _ in punkter if len(data) and (data["punkt"] == n).any()]
@@ -302,6 +313,9 @@ def tegn_sammenligning(fig, data, punkter, kolonner, navn, xakse="tid"):
     akser[0][0].legend(fontsize=8, loc="best")
 
 
+# ------------------------------------------------------------
+# User interface
+# ------------------------------------------------------------
 def start():
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -552,6 +566,9 @@ def start():
         lagre()
         vis_liste()
 
+    # ------------------------------------------------------------
+    # Choose files
+    # ------------------------------------------------------------
     def velg_gcode():
         forsok = valgte() or ([S["aktiv"]] if S["aktiv"] else [])
         if not forsok:
@@ -633,6 +650,9 @@ def start():
         if not kol_liste.curselection() and alle:
             kol_liste.selection_set(0)
 
+    # ------------------------------------------------------------
+    # Synchronisation and anchor layers
+    # ------------------------------------------------------------
     def vis_synk():
         f = S["aktiv"]
         if f is None:
@@ -723,6 +743,9 @@ def start():
         if nr is not None and satt(f.tid_for_lag(nr)):
             sett_t(f.tid_for_lag(nr))
 
+    # ------------------------------------------------------------
+    # Plot and video
+    # ------------------------------------------------------------
     def tegn_graf():
         f = S["aktiv"]
         fig.clear()
@@ -869,6 +892,9 @@ def start():
     rot.bind("<Prior>", lambda e: tast(lambda: hopp_lag(-1)))
     rot.bind("<Next>", lambda e: tast(lambda: hopp_lag(+1)))
 
+    # ------------------------------------------------------------
+    # Read the recording clock
+    # ------------------------------------------------------------
     def les_rec():
         forsok = [f for f in (valgte() if len(tre.selection()) > 1 else S["liste"])
                   if f.videofil and os.path.exists(f.videofil)]
@@ -935,6 +961,9 @@ def start():
 
         rot.after(150, les)
 
+    # ------------------------------------------------------------
+    # Comparison and export
+    # ------------------------------------------------------------
     def forbered():
         p = punkter()
         if not p:

@@ -1,7 +1,8 @@
-"""Plays up to four videos side by side in sync and compares them frame by frame.
+# ------------------------------------------------------------
+# Video reading and synchronised playback of several videos
+# The Video class is used by rec_synk.py and gcode_lag.py.
+# ------------------------------------------------------------
 
-Run:  python tre_videoer.py [a.avi b.avi c.avi]
-"""
 
 import os
 import sys
@@ -18,6 +19,10 @@ TERSKEL = 2.0
 SMAA_BREDDE = 320
 
 
+# ------------------------------------------------------------
+# Video reading
+# ------------------------------------------------------------
+# Reads frames from a video file by index
 class Video:
     def __init__(self, sti):
         self.sti = sti
@@ -40,7 +45,6 @@ class Video:
         self._siste = None
 
     def bilde(self, idx):
-        """BGR-bilde nr. idx, eller None utenfor videoen."""
         if idx < 0 or (self.n > 0 and idx >= self.n):
             return None
         if idx == self._siste_idx:
@@ -63,6 +67,9 @@ class Video:
         self.cap.release()
 
 
+# ------------------------------------------------------------
+# Frame comparison
+# ------------------------------------------------------------
 def smaa_gra(b, bredde=SMAA_BREDDE, hoyde=None):
     g = cv2.cvtColor(b, cv2.COLOR_BGR2GRAY) if b.ndim == 3 else b
     if hoyde is None:
@@ -70,8 +77,8 @@ def smaa_gra(b, bredde=SMAA_BREDDE, hoyde=None):
     return cv2.resize(g, (bredde, hoyde), interpolation=cv2.INTER_AREA).astype(np.int16)
 
 
+# Mean difference between two frames
 def avvik(a, b):
-    """Snitt absolutt forskjell (0–255) mellom to bilder, i nedskalert gråtone."""
     if a is None or b is None:
         return float("nan")
     ga = smaa_gra(a)
@@ -107,7 +114,6 @@ def md5(sti, avbryt, rapport=None):
 
 
 def lysstyrke_serie(sti, n_bilder, avbryt=None):
-    """Snitt-lysstyrke per bilde for de første n_bilder (til automatisk forskyvning)."""
     cap = cv2.VideoCapture(sti)
     ut = []
     for _ in range(n_bilder):
@@ -121,8 +127,8 @@ def lysstyrke_serie(sti, n_bilder, avbryt=None):
     return np.array(ut)
 
 
+# Frame offset between two videos
 def finn_forskyvning(ref, annen, maks=250):
-    """Antall bilder som må legges til `annen` for at den skal treffe `ref` (bilde_annen = bilde_ref + k)."""
     if len(ref) < 20 or len(annen) < 20:
         return 0, float("nan")
     beste, beste_k = None, 0
@@ -157,8 +163,8 @@ def sammenlign_egenskaper(videoer):
     return linjer
 
 
+# Compares the videos frame by frame
 def skann(stier, forskyvninger, steg, avbryt, ko):
-    """Leser videoene parallelt og måler avvik mot video 1. Sender ('fremdrift', andel, tekst) og"""
     try:
         storrelser = [os.path.getsize(s) for s in stier]
         hasher = []
@@ -223,8 +229,8 @@ def skann(stier, forskyvninger, steg, avbryt, ko):
         ko.put(("feil", str(e)))
 
 
+# Text summary of the comparison
 def konklusjon(res, navn):
-    """Tekstlig konklusjon fra skann()."""
     if res.get("byte_like"):
         return ["✓ Filene er byte-identiske (samme MD5). Videoene er helt like."]
     linjer = []
@@ -258,6 +264,9 @@ def fmt_tid(s):
     return f"{int(m)}:{sek:05.2f}"
 
 
+# ------------------------------------------------------------
+# User interface
+# ------------------------------------------------------------
 def start(stier=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox

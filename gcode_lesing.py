@@ -1,11 +1,8 @@
-"""Reads a G-code file from the slicer and estimates when each layer starts.
+# ------------------------------------------------------------
+# Reads a G-code file and estimates the start time of each layer
+# Movement times use a trapezoidal speed profile as in Klipper.
+# ------------------------------------------------------------
 
-Layers are found from the slicer's layer comments (OrcaSlicer, Creality Print,
-Bambu, Cura, PrusaSlicer) or from Z increases. Move times are planned like
-Klipper (acceleration, square corner velocity, feed rate). Used by gcode_lag.py.
-
-Run:  python gcode_lesing.py file.gcode
-"""
 
 import io
 import math
@@ -24,8 +21,11 @@ def _ord(linje):
     return {k.upper(): float(v) for k, v in _TALL.findall(linje)}
 
 
+# ------------------------------------------------------------
+# G-code reading
+# ------------------------------------------------------------
+# Moves, layer changes and print settings from the G-code
 def les_gcode(sti, fremdrift=None):
-    """Returnerer dict med:"""
     if zipfile.is_zipfile(sti):
         with zipfile.ZipFile(sti) as z:
             navn = [n for n in z.namelist() if n.lower().endswith(".gcode")]
@@ -211,8 +211,11 @@ def les_gcode(sti, fremdrift=None):
                 info=f"{len(ut)} lag, beregnet {kum[-1] / 60:.1f} min ren bevegelse")
 
 
+# ------------------------------------------------------------
+# Time estimate
+# ------------------------------------------------------------
+# Time per move with acceleration and cornering speed
 def planlegg(L, U, V, A, S, VENT, fremdrift=None):
-    """Tid per bevegelse med trapes-fartsprofil og hjørnefart som i Klipper."""
     n = len(L)
     if n == 0:
         return np.zeros(0)
@@ -272,6 +275,7 @@ def planlegg(L, U, V, A, S, VENT, fremdrift=None):
     return t
 
 
+# Seconds -> h:mm:ss
 def fmt(s):
     m, sek = divmod(max(s, 0), 60)
     return f"{int(m)}:{sek:05.2f}"

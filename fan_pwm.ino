@@ -1,24 +1,24 @@
-/*
-  PWM control of a 4-wire fan from the Python logger (ir_logger.py).
+// ------------------------------------------------------------
+// Fan PWM control for the part-cooling fan
+// Receives F<0-255> over serial from ir_logger.py and drives the fan
+// with 25 kHz PWM on pin 9. Fan off if no command for 1 s (watchdog).
+// ------------------------------------------------------------
 
-  Serial commands (115200 baud, newline-terminated):
-    F<0-255>   set the PWM value, e.g. F128
-    S<rpm>     hold a target speed with the built-in PI controller (not used in the thesis)
-    ?          print mode, PWM, measured speed and target
-  Pin 9 gives a 25 kHz PWM signal (Timer1), and the tachometer is read on pin 2.
-  Watchdog: without a valid command for 1 s, the fan is switched off.
-*/
+// --- Pins and settings ---
 const uint8_t FAN_PWM_PIN = 9;          // Timer1 OC1A, 25 kHz
 const uint8_t TACH_PIN = 2;
 const uint8_t PULSES_PER_REV = 2;
 const unsigned long TIMEOUT_MS = 1000;
 const uint8_t FAILSAFE_PWM = 0;
 
+// --- RPM controller (S command, not used in the thesis) ---
 const float KP = 0.03;
 const float KI = 0.10;
 const unsigned long CONTROL_PERIOD_MS = 50;
 
-
+// ------------------------------------------------------------
+// Speed measurement (tachometer on pin 2)
+// ------------------------------------------------------------
 volatile unsigned long lastPulseUs = 0;
 volatile unsigned long pulsePeriodUs = 0;
 
@@ -41,7 +41,9 @@ float readRpm() {
   return 60.0e6 / (float)(period * PULSES_PER_REV);
 }
 
+// ------------------------------------------------------------
 // State
+// ------------------------------------------------------------
 bool rpmMode = false;
 float targetRpm = 0;
 float integral = 0;
@@ -53,6 +55,10 @@ unsigned long lastControlMs = 0;
 char buf[16];
 uint8_t bufLen = 0;
 
+// ------------------------------------------------------------
+// Fan output and serial commands
+// ------------------------------------------------------------
+// Sets the PWM duty cycle (0-255 -> 0-320)
 void setFan(uint8_t pwm) {
   currentPwm = pwm;
   OCR1A = map(pwm, 0, 255, 0, 320);
@@ -66,6 +72,7 @@ void commandReceived() {
   }
 }
 
+// F<pwm>: set PWM, S<rpm>: hold speed, ?: status
 void handleCommand(const char *cmd) {
   if (cmd[0] == 'F' || cmd[0] == 'f') {
     rpmMode = false;
@@ -89,6 +96,9 @@ void handleCommand(const char *cmd) {
   }
 }
 
+// ------------------------------------------------------------
+// Setup
+// ------------------------------------------------------------
 void setup() {
   pinMode(FAN_PWM_PIN, OUTPUT);
   // Timer1 phase-correct PWM, TOP = 320 -> 16 MHz / (2 * 320) = 25 kHz
@@ -97,6 +107,7 @@ void setup() {
   ICR1 = 320;
   setFan(0);
 
+  // --- Tachometer interrupt ---
   pinMode(TACH_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(TACH_PIN), tachISR, FALLING);
 
@@ -104,7 +115,11 @@ void setup() {
   Serial.println(F("READY"));
 }
 
+// ------------------------------------------------------------
+// Main loop
+// ------------------------------------------------------------
 void loop() {
+  // --- Read serial commands ---
   while (Serial.available() > 0) {
     char c = Serial.read();
     if (c == '\n') {
@@ -119,6 +134,7 @@ void loop() {
 
   unsigned long now = millis();
 
+  // --- RPM control every 50 ms ---
   if (now - lastControlMs >= CONTROL_PERIOD_MS) {
     float dt = (now - lastControlMs) / 1000.0;
     lastControlMs = now;
@@ -136,6 +152,7 @@ void loop() {
     }
   }
 
+  // --- Watchdog: fan off without commands ---
   if (!timedOut && now - lastCommandMs > TIMEOUT_MS) {
     timedOut = true;
     rpmMode = false;
