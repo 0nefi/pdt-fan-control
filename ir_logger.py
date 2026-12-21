@@ -70,13 +70,13 @@ center_history = deque(maxlen=20000)
 
 # --- Measuring box below the nozzle ---
 BOX_BELOW = 5
-BOX_HALF_W = 5
+BOX_HALF_W = 6
 BOX_HALF_H = 6
 BOX_MIN_DIST = 5
 BOX_W_MAX = 40
 BOX_DOWN_MAX = 20
 # --- Logging ---
-LOG_MIN_TEMP = 135
+LOG_MIN_TEMP = 80
 BOX_ZOOM_MARGIN = 20
 BOX_TOP = 3
 
